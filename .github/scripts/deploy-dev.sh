@@ -23,6 +23,7 @@ APP_DIR="${APP_DIR:-$DEPLOY_ROOT/python}"
 ENV_FILE="${ENV_FILE:-$DEPLOY_ROOT/.env.local}"
 COMPOSE_FILE="${COMPOSE_FILE:-$DEPLOY_ROOT/docker-compose.azure.yml}"
 RECORDINGS_ENV=dev
+UPLOADS_PATH=/opt/uploads/dev
 RECORDINGS_PATH=/opt/recordings/dev
 LOG_HOST_DIR=/opt/logs
 API_COMPOSE_FILE="$APP_DIR/compose.api.yml"
@@ -32,7 +33,7 @@ SERVICE=python
 IMAGE=talentscope-dev-api:latest
 API_IMAGE="$IMAGE"
 API_PORT=8001
-export API_IMAGE API_PORT RECORDINGS_ENV RECORDINGS_PATH LOG_HOST_DIR
+export API_IMAGE API_PORT RECORDINGS_ENV UPLOADS_PATH RECORDINGS_PATH LOG_HOST_DIR
 ROLLBACK_IMAGE=talentscope-dev-api:rollback
 SHA="${GITHUB_SHA:0:12}"
 CANDIDATE_IMAGE="talentscope-dev-api:deploy-$SHA"
@@ -83,7 +84,7 @@ echo "== Synchronized $DB_MIGRATION_COUNT database migrations"
 [[ -f "$COMPOSE_OVERRIDE" ]] || { echo "Missing recordings Compose override: $COMPOSE_OVERRIDE" >&2; exit 1; }
 [[ -f "$API_COMPOSE_FILE" ]] || { echo "Missing API Compose definition: $API_COMPOSE_FILE" >&2; exit 1; }
 
-sudo install -d -m 0750 "$RECORDINGS_PATH"
+sudo install -d -m 0750 "$UPLOADS_PATH" "$RECORDINGS_PATH"
 cd "$DEPLOY_ROOT"
 [[ -f "$API_SECURITY_COMPOSE_FILE" ]] || { echo "Missing API security Compose definition: $API_SECURITY_COMPOSE_FILE" >&2; exit 1; }
 COMPOSE=(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" -f "$API_COMPOSE_FILE" -f "$API_SECURITY_COMPOSE_FILE" -f "$LOG_COMPOSE_FILE" -f "$COMPOSE_OVERRIDE")
@@ -150,8 +151,13 @@ verify_upload_mount() {
     return 1
   fi
   source="$(docker inspect --format='{{range .Mounts}}{{if eq .Destination "/app/uploads"}}{{.Source}}{{end}}{{end}}' "$container")" || return 1
+  if [[ "$source" != "$UPLOADS_PATH" ]]; then
+    echo "Development uploads are mounted from '$source', expected $UPLOADS_PATH." >&2
+    return 1
+  fi
+  source="$(docker inspect --format='{{range .Mounts}}{{if eq .Destination "/app/recordings"}}{{.Source}}{{end}}{{end}}' "$container")" || return 1
   if [[ "$source" != "$RECORDINGS_PATH" ]]; then
-    echo "Development uploads are mounted from '$source', expected $RECORDINGS_PATH." >&2
+    echo "Development recordings are mounted from '$source', expected $RECORDINGS_PATH." >&2
     return 1
   fi
   local published_port
