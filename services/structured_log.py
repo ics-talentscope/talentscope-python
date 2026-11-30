@@ -3,19 +3,35 @@ import logging
 import re
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 from core import request_context
-from core.config import UPLOAD_DIR
+from core.config import UPLOAD_DIR, env
 from core.logger import logger
 
 log = logging.getLogger("talentscope")
 _lock = threading.Lock()
 MODULE_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+LOG_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _dir():
-    return UPLOAD_DIR / "logs"
+    configured = env("LOG_DIR")
+    if not configured:
+        return UPLOAD_DIR / "logs"
+    environment = "prod" if env("NODE_ENV").lower() in {"prod", "production"} else "dev"
+    directory = Path(configured)
+    return directory if directory.name == environment else directory / environment
+
+
+def _module_logs():
+    directory = _dir()
+    return [
+        path
+        for path in directory.glob("*.log")
+        if MODULE_RE.fullmatch(path.stem) and not LOG_DATE_RE.fullmatch(path.stem)
+    ] if directory.is_dir() else []
 
 
 def write_log(module: str, action: str, status: str, details: str, actor: Optional[str] = None) -> None:
@@ -56,11 +72,10 @@ def write_log(module: str, action: str, status: str, details: str, actor: Option
 def read_logs(module: str = "all") -> list[dict]:
     files = []
     if module and module != "all":
-        if MODULE_RE.match(module):
+        if MODULE_RE.fullmatch(module) and not LOG_DATE_RE.fullmatch(module):
             files = [_dir() / f"{module}.log"]
     else:
-        directory = _dir()
-        files = [f for f in directory.glob("*.log") if f.name != "error.log"] if directory.is_dir() else []
+        files = [path for path in _module_logs() if path.name != "error.log"]
     logs = []
     for path in files:
         try:
@@ -76,7 +91,7 @@ def read_logs(module: str = "all") -> list[dict]:
 
 
 def raw_log(module: str):
-    if not MODULE_RE.match(module):
+    if not MODULE_RE.fullmatch(module) or LOG_DATE_RE.fullmatch(module):
         return None
     path = _dir() / f"{module}.log"
     return path.read_text(encoding="utf-8") if path.is_file() else None
@@ -84,7 +99,7 @@ def raw_log(module: str):
 
 def clear_all() -> None:
     with _lock:
-        for path in _dir().glob("*.log"):
+        for path in _module_logs():
             path.write_text("", encoding="utf-8")
 
 

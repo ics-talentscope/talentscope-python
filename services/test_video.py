@@ -1,4 +1,6 @@
 import logging
+import re
+from datetime import datetime, timezone
 from typing import Optional
 
 from core import tenancy
@@ -12,6 +14,8 @@ LEGACY_PREFIX = "employee-tests/"
 MIN_WEBM_BYTES = 4096
 CLUSTER_MAGIC = bytes([0x1F, 0x43, 0xB6, 0x75])
 EBML_MAGIC = bytes([0x1A, 0x45, 0xDF, 0xA3])
+EMPLOYEE_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+EMPLOYEE_CODE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def has_ebml_header(buf: bytes) -> bool:
@@ -39,6 +43,44 @@ def admin_url(test_id: str) -> str:
 
 def _name(test_id: str) -> str:
     return f"{test_id}.webm"
+
+
+def _recording_name(test_id: str, test: Optional[dict] = None) -> str:
+    if test is None:
+        from core.db import get_store
+
+        test = get_store().first("tests", {"id": test_id})
+    if not test:
+        raise LookupError(f"Employee test not found for recording {test_id}")
+
+    employee_code = str(test.get("employee_code") or "").strip()
+    if not employee_code:
+        employee_id = str(test.get("employee_id") or "").strip()
+        if employee_id and not EMPLOYEE_ID_RE.fullmatch(employee_id):
+            employee_code = employee_id
+        elif employee_id:
+            from core.db import get_store
+
+            employee = get_store().first("employees", {"id": employee_id})
+            employee_code = str((employee or {}).get("employee_id") or "").strip()
+    employee_code = EMPLOYEE_CODE_RE.sub("-", employee_code).strip("-._")
+    if not employee_code:
+        raise ValueError(f"Employee ID is unavailable for recording {test_id}")
+
+    value = test.get("started_at") or test.get("completed_at") or test.get("created_at")
+    if isinstance(value, datetime):
+        recorded_at = value
+    elif value:
+        try:
+            recorded_at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError as err:
+            raise ValueError(f"Invalid recording timestamp for employee test {test_id}") from err
+    else:
+        raise ValueError(f"Recording timestamp is unavailable for employee test {test_id}")
+    if recorded_at.tzinfo is None:
+        recorded_at = recorded_at.replace(tzinfo=timezone.utc)
+    timestamp = recorded_at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    return f"{employee_code}-{timestamp}.webm"
 
 
 def _legacy_path(test_id: str) -> str:
@@ -113,12 +155,27 @@ def _sql_list_ids() -> set[str]:
 
 def _disk_list_ids() -> set[str]:
     try:
+        names = set(storage.disk_names(BUCKET))
+        if not names:
+            return set()
+        from core.db import get_store
+
+        rows = get_store().select(
+            "tests", {}, ["id", "employee_id", "employee_code", "started_at", "completed_at", "created_at"]
+        )
         ids: set[str] = set()
-        for name in storage.disk_names(BUCKET):
-            if name.endswith(".webm") and storage.disk_path(BUCKET, name).stat().st_size > 0:
-                ids.add(name[:-5])
+        for row in rows:
+            test_id = str(row.get("id") or "")
+            if not test_id:
+                continue
+            try:
+                if _recording_name(test_id, row) in names:
+                    ids.add(test_id)
+            except (LookupError, ValueError):
+                continue
         return ids
-    except Exception:
+    except Exception as err:
+        log.warning("Employee test video disk listing failed: %s", err)
         return set()
 
 
@@ -127,9 +184,9 @@ def save_progress(test_id: str, buf: bytes) -> bool:
     if not has_ebml_header(cleaned) or len(cleaned) < 1024:
         return False
     try:
-        storage.save(BUCKET, _name(test_id), cleaned)
+        storage.save(BUCKET, _name(test_id), cleaned, disk_name=_recording_name(test_id))
         return True
-    except OSError as err:
+    except (OSError, LookupError, ValueError) as err:
         log.error("Employee test video progress save failed for %s: %s", test_id, err)
         return False
 
@@ -139,9 +196,9 @@ def save(test_id: str, buf: bytes) -> bool:
     if not is_playable(cleaned):
         return False
     try:
-        storage.save(BUCKET, _name(test_id), cleaned)
+        storage.save(BUCKET, _name(test_id), cleaned, disk_name=_recording_name(test_id))
         return True
-    except OSError as err:
+    except (OSError, LookupError, ValueError) as err:
         log.error("Employee test video save failed for %s: %s", test_id, err)
         return False
 
@@ -151,7 +208,14 @@ def save_lenient(test_id: str, buf: bytes) -> bool:
 
 
 def read(test_id: str) -> Optional[bytes]:
-    data = storage.read(BUCKET, _name(test_id))
+    try:
+        disk_name = _recording_name(test_id)
+    except (LookupError, ValueError) as err:
+        log.warning("Employee test video filename could not be resolved for %s: %s", test_id, err)
+        disk_name = None
+    data = storage.read(BUCKET, _name(test_id), disk_name=disk_name) if disk_name else None
+    if not data:
+        data = storage.read(BUCKET, _name(test_id))
     if not data:
         data = _sql_get(BUCKET, _name(test_id))
     if not data:
@@ -160,6 +224,13 @@ def read(test_id: str) -> Optional[bytes]:
 
 
 def exists(test_id: str) -> bool:
+    try:
+        disk_name = _recording_name(test_id)
+    except (LookupError, ValueError) as err:
+        log.warning("Employee test video filename could not be resolved for %s: %s", test_id, err)
+        disk_name = None
+    if disk_name and storage.resolve(BUCKET, _name(test_id), disk_name=disk_name) is not None:
+        return True
     if storage.resolve(BUCKET, _name(test_id)) is not None:
         return True
     if _sql_exists(BUCKET, _name(test_id)):
@@ -168,7 +239,12 @@ def exists(test_id: str) -> bool:
 
 
 def delete(test_id: str) -> None:
-    storage.remove(BUCKET, _name(test_id))
+    try:
+        disk_name = _recording_name(test_id)
+    except (LookupError, ValueError) as err:
+        log.warning("Employee test video filename could not be resolved for %s: %s", test_id, err)
+        disk_name = None
+    storage.remove(BUCKET, _name(test_id), disk_name=disk_name)
     _sql_delete(BUCKET, _name(test_id))
     _sql_delete(LEGACY_BUCKET, _legacy_path(test_id))
 

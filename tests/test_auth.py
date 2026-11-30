@@ -84,11 +84,71 @@ def test_employee_password_login_remains_available_when_sso_is_enabled(client, s
     assert response.json()["status"] == "ok"
 
 
+def test_employee_login_requires_exact_password_including_surrounding_spaces(client, store):
+    password = "Current !Pass1"
+    password_hash, password_salt = accounts.hash_password(password)
+    seed_employee(store, is_first_login=False, password_hash=password_hash, password_salt=password_salt)
+
+    for submitted_password in (f" {password}", f"{password} "):
+        response = client.post(
+            "/api/employee/auth/login",
+            json={"employee_id": "EMP1", "password": submitted_password},
+        )
+        assert response.status_code == 401
+        assert response.json()["error"] == (
+            "The password you entered is incorrect. Check it and try again, "
+            "or select Forgot Password to reset it."
+        )
+
+    exact = client.post("/api/employee/auth/login", json={"employee_id": "EMP1", "password": password})
+    assert exact.status_code == 200
+    assert exact.json()["status"] == "ok"
+
+
 def test_employee_unknown_id_and_weak_password(client, store):
     seed_employee(store)
-    assert client.post("/api/employee/auth/login", json={"employee_id": "NOPE", "password": ""}).status_code == 401
+    unknown = client.post("/api/employee/auth/login", json={"employee_id": "NOPE", "password": "Anything1!"})
+    assert unknown.status_code == 401
+    assert unknown.json()["error"] == "Employee account not found. Check your Employee ID or registered email address."
     weak = client.post("/api/employee/auth/set-password", json={"employee_id": "EMP1", "password": "weak"})
     assert weak.status_code == 401
+
+
+def test_employee_first_login_password_error_explains_temporary_password(client, store):
+    seed_employee(store)
+
+    response = client.post("/api/employee/auth/login", json={"employee_id": "EMP1", "password": "NotTheId"})
+
+    assert response.status_code == 401
+    assert response.json()["error"] == (
+        "The password is incorrect. For first-time sign-in, enter your Employee ID exactly "
+        "as the temporary password. Otherwise, select Forgot Password or contact HR."
+    )
+
+
+def test_employee_initial_password_requires_exact_employee_id(client, store):
+    password_hash, password_salt = accounts.hash_password("EMP1")
+    seed_employee(store, password_hash=password_hash, password_salt=password_salt)
+
+    for submitted_password in (" EMP1", "EMP1 ", "emp1"):
+        response = client.post(
+            "/api/employee/auth/login",
+            json={"employee_id": "EMP1", "password": submitted_password},
+        )
+        assert response.status_code == 401
+
+    exact = client.post("/api/employee/auth/login", json={"employee_id": "EMP1", "password": "EMP1"})
+    assert exact.status_code == 200
+    assert exact.json()["status"] == "first_time_modal"
+
+
+def test_employee_login_rejects_surrounding_spaces_in_employee_id(client, store):
+    seed_employee(store)
+
+    response = client.post("/api/employee/auth/login", json={"employee_id": " EMP1 ", "password": "EMP1"})
+
+    assert response.status_code == 400
+    assert "spaces" in response.json()["error"]
 
 
 def test_reset_password_requires_matching_email(client, store, monkeypatch):

@@ -29,6 +29,12 @@ if [[ -f "$marker" ]]; then
   exit 0
 fi
 
+if [[ "$environment" == "prod" ]]; then
+  echo "Production legacy uploads are intentionally not migrated."
+  sudo install -m 0600 /dev/null "$marker"
+  exit 0
+fi
+
 source=""
 if [[ -n "$container_id" ]]; then
   source="$(docker inspect --format='{{range .Mounts}}{{if eq .Destination "/app/uploads"}}{{.Source}}{{end}}{{end}}' "$container_id")"
@@ -41,17 +47,9 @@ else
   if source="$(docker volume inspect --format='{{.Mountpoint}}' "$legacy_volume" 2>/dev/null)"; then
     :
   else
-    legacy_directory=""
-    if [[ "$environment" == "prod" && -d /opt/recording/prod ]]; then
-      legacy_directory=/opt/recording/prod
-    fi
-    if [[ -n "$legacy_directory" ]]; then
-      source="$legacy_directory"
-    else
-      echo "No legacy upload volume found for $environment; preparing an empty persistent directory."
-      sudo install -m 0600 /dev/null "$marker"
-      exit 0
-    fi
+    echo "No legacy upload volume found for $environment; preparing an empty persistent directory."
+    sudo install -m 0600 /dev/null "$marker"
+    exit 0
   fi
 fi
 

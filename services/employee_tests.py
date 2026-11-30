@@ -265,11 +265,11 @@ def reset_test(test_id: str) -> None:
     archive_as_history(test_id)
     store = get_store()
     store.delete("test_attempts", {"test_id": test_id})
+    test_video.delete(test_id)
     store.update("tests", {
         "status": "pending", "in_progress": None, "current_question_index": 0, "started_at": None, "completed_at": None,
         "session_recording_url": None, "proctoring": None, "score_correct": None, "score_total": None,
         "score_percent": None, "ai_analysis": None}, {"id": test_id})
-    test_video.delete(test_id)
     # Keep the assigned questions as-is; only reshuffle question order and each
     # question's options so a retake cannot reuse memorised positions.
     shuffle_questions(test_id)

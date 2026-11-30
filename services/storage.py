@@ -8,11 +8,12 @@ from pathlib import Path
 from typing import Optional
 
 from core import tenancy
-from core.config import UPLOAD_DIR, env
+from core.config import RECORDINGS_DIR, UPLOAD_DIR, env
 
 log = logging.getLogger("talentscope")
 SAFE_RE = re.compile(r'[\\/:*?"<>|]+')
 _sql_ready: Optional[bool] = None
+RECORDING_BUCKETS = {"recordings", "employee_test_recordings"}
 
 BUCKET_PREFIX = {
     "recordings": "interview-recording",
@@ -166,9 +167,9 @@ def _hydrate(bucket: str, name: str, target: Path) -> None:
     target.write_bytes(data)
 
 
-def _sync_names(bucket: str) -> None:
+def _sql_names(bucket: str) -> list[str]:
     if not _sql_ok():
-        return
+        return []
     try:
         from core.db import get_store
 
@@ -178,17 +179,28 @@ def _sync_names(bucket: str) -> None:
         )
     except Exception as err:
         log.warning("SQL file list failed for %s: %s", bucket, err)
+        return []
+    return [safe_name(str(row.get("path") or "")) for row in rows if row.get("path")]
+
+
+def _sync_names(bucket: str) -> None:
+    if not _sql_ok() or bucket in RECORDING_BUCKETS:
         return
-    for row in rows:
-        name = safe_name(str(row.get("path") or ""))
-        if name:
-            target = disk_path(bucket, name)
-            if not target.exists():
-                target.touch()
+    names = _sql_names(bucket)
+    if not names:
+        return
+    for name in names:
+        target = disk_path(bucket, name)
+        if not target.exists():
+            target.touch()
 
 
-def root(create: bool = True) -> Path:
-    path = Path(UPLOAD_DIR)
+def root(create: bool = True, bucket: Optional[str] = None) -> Path:
+    path = (
+        Path(RECORDINGS_DIR)
+        if RECORDINGS_DIR is not None and bucket in RECORDING_BUCKETS
+        else Path(UPLOAD_DIR)
+    )
     if create:
         path.mkdir(parents=True, exist_ok=True)
     return path
@@ -201,15 +213,17 @@ def _client_head() -> str:
 
 def prefix(bucket: str) -> str:
     base = BUCKET_PREFIX.get(bucket) or re.sub(r"[^a-z0-9]+", "-", bucket.lower()).strip("-") or "files"
+    if bucket == "employee_test_recordings" and env("NODE_ENV").lower() == "production":
+        base = "employee-test-recording"
     return f"{_client_head()}{base}-"
 
 
-def disk_path(bucket: str, name: str) -> Path:
-    return root() / f"{prefix(bucket)}{safe_name(name)}"
+def disk_path(bucket: str, name: str, disk_name: Optional[str] = None) -> Path:
+    return root(bucket=bucket) / f"{prefix(bucket)}{safe_name(disk_name or name)}"
 
 
 def disk_names(bucket: str) -> list[str]:
-    folder = root(create=False)
+    folder = root(create=False, bucket=bucket)
     head = prefix(bucket)
     if not folder.is_dir():
         return []
@@ -217,6 +231,8 @@ def disk_names(bucket: str) -> list[str]:
 
 
 def names(bucket: str) -> list[str]:
+    if bucket in RECORDING_BUCKETS:
+        return sorted(set(disk_names(bucket)) | set(_sql_names(bucket)))
     _sync_names(bucket)
     return disk_names(bucket)
 
@@ -227,7 +243,7 @@ def drop_disk(bucket: str) -> None:
 
 
 def drop_stale(bucket_root: str, hours: int) -> int:
-    folder = root(create=False)
+    folder = root(create=False, bucket=bucket_root)
     if not folder.is_dir():
         return 0
     head = prefix(bucket_root)
@@ -240,8 +256,8 @@ def drop_stale(bucket_root: str, hours: int) -> int:
     return removed
 
 
-def save(bucket: str, name: str, data: bytes) -> str:
-    target = disk_path(bucket, name)
+def save(bucket: str, name: str, data: bytes, disk_name: Optional[str] = None) -> str:
+    target = disk_path(bucket, name, disk_name)
     target.write_bytes(data)
     _sql_put(bucket, safe_name(name), data)
     return safe_name(name)
@@ -273,10 +289,11 @@ def save_stream(bucket: str, name: str, source, max_bytes: int, signature: bytes
         raise
 
 
-def resolve(bucket: str, name: str) -> Optional[Path]:
+def resolve(bucket: str, name: str, disk_name: Optional[str] = None) -> Optional[Path]:
     stored = safe_name(name)
-    target = (root(create=False) / f"{prefix(bucket)}{stored}").resolve()
-    if root(create=False).resolve() not in target.parents:
+    folder = root(create=False, bucket=bucket)
+    target = (folder / f"{prefix(bucket)}{safe_name(disk_name or stored)}").resolve()
+    if folder.resolve() not in target.parents:
         return None
     _hydrate(bucket, stored, target)
     if not target.is_file() or target.stat().st_size == 0:
@@ -284,8 +301,8 @@ def resolve(bucket: str, name: str) -> Optional[Path]:
     return target
 
 
-def read(bucket: str, name: str) -> Optional[bytes]:
-    target = resolve(bucket, name)
+def read(bucket: str, name: str, disk_name: Optional[str] = None) -> Optional[bytes]:
+    target = resolve(bucket, name, disk_name)
     return target.read_bytes() if target else None
 
 
@@ -299,8 +316,8 @@ def remove_prefix(bucket: str, name_prefix: str) -> int:
     return sql_count or count
 
 
-def remove(bucket: str, name: str) -> None:
-    target = disk_path(bucket, name)
+def remove(bucket: str, name: str, disk_name: Optional[str] = None) -> None:
+    target = disk_path(bucket, name, disk_name)
     if target.is_file():
         target.unlink(missing_ok=True)
     _sql_delete(bucket, path=safe_name(name))
@@ -386,12 +403,13 @@ def usage_summary() -> list[dict]:
             return sorted(out, key=lambda item: item["bytes"], reverse=True)
         except Exception as err:
             log.warning("SQL storage summary failed: %s", err)
-    folder = root(create=False)
     grouped: dict[str, list[Path]] = {}
-    for item in folder.iterdir() if folder.is_dir() else []:
-        bucket = _bucket_of(item.name) if item.is_file() and item.stat().st_size > 0 else None
-        if bucket:
-            grouped.setdefault(bucket, []).append(item)
+    folders = {root(create=False), *(root(create=False, bucket=bucket) for bucket in RECORDING_BUCKETS)}
+    for folder in folders:
+        for item in folder.iterdir() if folder.is_dir() else []:
+            bucket = _bucket_of(item.name) if item.is_file() and item.stat().st_size > 0 else None
+            if bucket:
+                grouped.setdefault(bucket, []).append(item)
     out = []
     for bucket, files in sorted(grouped.items()):
         sizes = [f.stat().st_size for f in files]

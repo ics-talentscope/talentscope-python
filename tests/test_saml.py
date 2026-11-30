@@ -211,6 +211,30 @@ def test_saml_status_reports_enabled_when_metadata_is_configured(client, monkeyp
     assert response.json()["enabled"] is True
 
 
+def test_saml_start_redirect_does_not_wait_for_metadata_fetch(client, monkeypatch):
+    monkeypatch.setenv("MICROSOFT_TENANT_ID", "12345678-1234-1234-1234-123456789012")
+    monkeypatch.setenv("SAML_ISSUER", ISSUER)
+    monkeypatch.setenv("SAML_IDP_CERT", "")
+    monkeypatch.setenv("SAML_IDP_METADATA_URL", "https://login.microsoftonline.com/tenant/metadata")
+    monkeypatch.setenv("SAML_ENABLED", "1")
+
+    def fail_metadata_fetch(_url):
+        raise AssertionError("metadata fetch should be deferred")
+
+    monkeypatch.setattr(saml, "metadata_certs", fail_metadata_fetch)
+
+    status = client.get("/api/employee/auth/saml/status")
+    assert status.status_code == 200 and status.json()["enabled"] is True
+
+    logout = client.post("/api/employee/auth/logout")
+    assert logout.status_code == 200 and logout.json()["microsoftLogoutUrl"]
+
+    response = client.get("/api/employee/auth/saml", follow_redirects=False)
+
+    assert response.status_code == 302
+    assert response.headers["location"].startswith("https://login.microsoftonline.com/")
+
+
 def test_acs_end_to_end(client, store, monkeypatch):
     monkeypatch.setenv("SAML_ENABLED", "1")
     monkeypatch.setenv("SAML_ISSUER", ISSUER)

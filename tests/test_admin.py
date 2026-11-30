@@ -185,7 +185,8 @@ def test_portal_settings_sync_and_logs(client, store, admin, monkeypatch, tmp_pa
 def test_admin_employee_test_attempts_and_video(client, store, admin, monkeypatch, tmp_path):
     monkeypatch.setattr("services.storage.UPLOAD_DIR", tmp_path)
     tid, q0, q1 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "cccccccc-cccc-4ccc-8ccc-cccccccccc00", "cccccccc-cccc-4ccc-8ccc-cccccccccc01"
-    store.seed("tests", [{"id": tid, "status": "completed"}])
+    store.seed("tests", [{"id": tid, "employee_code": "EMP-ADMIN-1", "created_at": "2026-01-02T03:04:05+00:00",
+                          "status": "completed"}])
     store.seed("test_questions", [{"id": q1, "test_id": tid, "question_index": 1, "question_text": "B?", "options": ["x", "y"]},
                                   {"id": q0, "test_id": tid, "question_index": 0, "question_text": "A?", "options": ["x", "y"]}])
     store.seed("test_attempts", [{"id": "a", "test_id": tid, "question_id": q0, "selected_option_index": 1, "is_correct": True}])

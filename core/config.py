@@ -19,6 +19,11 @@ _default_uploads = ROOT / "python" / "recordings"
 if not _default_uploads.parent.is_dir():
     _default_uploads = Path(__file__).resolve().parents[1] / "recordings"
 UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR") or str(_default_uploads)).resolve()
+RECORDINGS_DIR = (
+    Path(os.environ["RECORDINGS_DIR"]).resolve()
+    if os.environ.get("RECORDINGS_DIR")
+    else None
+)
 
 
 def env(name: str, default: str = "") -> str:

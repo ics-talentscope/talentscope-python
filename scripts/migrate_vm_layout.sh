@@ -25,10 +25,7 @@ move_contents() {
 
 for environment in dev prod; do
   run install -d -m 0750 "/opt/recordings/$environment"
-  move_contents "/opt/recording/$environment" "/opt/recordings/$environment"
-  [[ -f "/opt/recording/.$environment-uploads-migrated" ]] && run mv "/opt/recording/.$environment-uploads-migrated" "/opt/recordings/.$environment-uploads-migrated"
 done
-[[ -d /opt/recording ]] && run find /opt/recording -maxdepth 0 -type d -empty -delete
 
 move_contents /opt/logs/prod/prod /opt/logs/prod
 [[ -d /opt/logs/dev/dev ]] && run rm -rf /opt/logs/dev/dev

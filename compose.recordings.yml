@@ -2,9 +2,15 @@ services:
   python:
     environment:
       UPLOAD_DIR: /app/uploads
+      RECORDINGS_DIR: /app/recordings
     volumes:
       - type: bind
-        source: ${RECORDINGS_PATH:?RECORDINGS_PATH must be set}
+        source: ${UPLOADS_PATH:?UPLOADS_PATH must be set}
         target: /app/uploads
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${RECORDINGS_PATH:?RECORDINGS_PATH must be set}
+        target: /app/recordings
         bind:
           create_host_path: false

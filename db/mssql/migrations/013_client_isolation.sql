@@ -145,7 +145,16 @@ DECLARE @table NVARCHAR(128);
 DECLARE @index NVARCHAR(200);
 DECLARE @sql NVARCHAR(MAX);
 DECLARE client_tables CURSOR LOCAL FAST_FORWARD FOR
-  SELECT name FROM sys.tables WHERE schema_id = SCHEMA_ID(N'dbo') AND name <> '__migrations' AND name <> '__live_sync_rows';
+  SELECT t.name
+  FROM sys.tables t
+  WHERE t.schema_id = SCHEMA_ID(N'dbo')
+    AND t.name <> '__migrations'
+    AND t.name <> '__live_sync_rows'
+    AND EXISTS (
+      SELECT 1
+      FROM sys.columns c
+      WHERE c.object_id = t.object_id AND c.name = N'client_id'
+    );
 OPEN client_tables;
 FETCH NEXT FROM client_tables INTO @table;
 WHILE @@FETCH_STATUS = 0

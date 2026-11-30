@@ -50,10 +50,12 @@ def login(request: Request, body: dict = Body(default_factory=dict)):
         return rate_limited_response(ip_limit, "Too many login attempts. Please try again later.")
     try:
         raw_login = body.get("employee_id")
+        if isinstance(raw_login, str) and raw_login != raw_login.strip():
+            return json_error(400, "Employee ID or email cannot contain surrounding spaces.")
         employee_id = as_employee_id(raw_login)
         login_email = as_email(raw_login) if isinstance(raw_login, str) else None
         raw_password = body.get("password")
-        password = as_password(raw_password.strip() if isinstance(raw_password, str) else raw_password, allow_empty=True)
+        password = as_password(raw_password, allow_empty=True)
         if not employee_id and not login_email:
             return json_error(400, "Enter a valid Employee ID or registered email address.")
         if password is None:
@@ -72,15 +74,14 @@ def login(request: Request, body: dict = Body(default_factory=dict)):
             employee_id = employee["employee_id"]
             tenancy.set_client(employee.get("client_id"))
         if not employee:
-            # Same message as bad password to avoid account enumeration.
-            return json_error(401, "Employee ID or password is incorrect. Check both fields and try again.")
+            return json_error(401, "Employee account not found. Check your Employee ID or registered email address.")
         has_pw = accounts.has_password(employee)
         hash_valid = has_pw and accounts.verify_password(password, employee.get("password_salt") or "", employee.get("password_hash") or "")
         first_login = employee["is_first_login"] if employee.get("is_first_login") is not None else not has_pw
         actor = employee["email"] or employee["employee_id"]
         # Invites set temporary password = Employee ID. Allow that (and matching hash)
         # on first login, then prompt to keep or change via first_time_modal.
-        is_emp_id_pw = bool(password) and password.upper() == employee["employee_id"].strip().upper()
+        is_emp_id_pw = bool(password) and password == employee["employee_id"].strip()
         if not password:
             audit.add_log(actor, "EMPLOYEE_LOGIN_FAILURE", "Employee Portal", "Blank password rejected", ip)
             return json_error(401, "Enter your employee ID and password.")
@@ -88,9 +89,9 @@ def login(request: Request, body: dict = Body(default_factory=dict)):
         if not hash_valid and not allowed_initial:
             if first_login and not has_pw:
                 audit.add_log(actor, "EMPLOYEE_LOGIN_FAILURE", "Employee Portal", "No initial employee password is configured", ip)
-                return json_error(401, "No password is configured for this account yet. Sign in with Microsoft or ask HR to set your initial password.")
+                return json_error(401, "The password is incorrect. For first-time sign-in, enter your Employee ID exactly as the temporary password. Otherwise, select Forgot Password or contact HR.")
             audit.add_log(actor, "EMPLOYEE_LOGIN_FAILURE", "Employee Portal", "Invalid password provided", ip)
-            return json_error(401, "Employee ID or password is incorrect. Check both fields and try again.")
+            return json_error(401, "The password you entered is incorrect. Check it and try again, or select Forgot Password to reset it.")
         # First login uses the keep/change modal; established accounts sign in normally.
         force_password_prompt = first_login
         token = sign_token(employee["employee_id"], client=employee.get("client_id"))
@@ -370,7 +371,7 @@ def _sso_error(app: str, message: str, status: int = 307, target: str = "employe
 
 @router.get("/saml/status")
 def saml_status():
-    cfg = saml.get_config()
+    cfg = saml.get_config(load_metadata=False)
     return JSONResponse({"enabled": cfg["enabled"], "adminSso": cfg["enabled"] and cfg["admin_sso"]}, headers={"Cache-Control": "no-store"})
 
 
@@ -381,7 +382,7 @@ def logout(request: Request):
     Browser clients should clear local tokens, then navigate to microsoftLogoutUrl
     so the Entra SSO cookie is ended and the next Infinite Login prompts again.
     """
-    cfg = saml.get_config()
+    cfg = saml.get_config(load_metadata=False)
     reason = str(request.query_params.get("reason") or "").strip()
     return_path = "/employee"
     if reason:
@@ -399,7 +400,7 @@ def logout(request: Request):
 
 @router.get("/saml")
 def saml_start(request: Request):
-    cfg = saml.get_config()
+    cfg = saml.get_config(load_metadata=False)
     ip = get_client_ip(request)
     target = "admin" if request.query_params.get("target") == "admin" else "employee"
     if is_rate_limited(f"employee_saml_login_{ip}", 12, 60_000).limited:

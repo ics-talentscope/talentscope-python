@@ -19,6 +19,37 @@ def test_read_only_storage_lookups_do_not_create_empty_directories(tmp_path, mon
     assert list(tmp_path.iterdir()) == []
 
 
+def test_structured_logs_use_environment_log_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("NODE_ENV", "development")
+
+    assert structured_log._dir() == tmp_path / "dev"
+
+
+def test_employee_test_recording_prefix_matches_production(monkeypatch):
+    from services import storage
+
+    monkeypatch.setenv("NODE_ENV", "production")
+
+    assert storage.prefix("employee_test_recordings") == "employee-test-recording-"
+
+
+def test_clear_business_logs_preserves_daily_application_logs(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("NODE_ENV", "development")
+    log_dir = tmp_path / "dev"
+    log_dir.mkdir()
+    daily = log_dir / "2026-11-26.log"
+    business = log_dir / "employee.log"
+    daily.write_text("application log line", encoding="utf-8")
+    business.write_text('{"module":"employee"}\n', encoding="utf-8")
+
+    structured_log.clear_all()
+
+    assert daily.read_text(encoding="utf-8") == "application log line"
+    assert business.read_text(encoding="utf-8") == ""
+
+
 def test_writing_document_creates_its_directory(tmp_path, monkeypatch):
     monkeypatch.setattr("services.storage.UPLOAD_DIR", tmp_path)
 
@@ -32,6 +63,7 @@ def test_storage_is_flat_with_descriptive_names(tmp_path, monkeypatch):
     from services import storage
 
     monkeypatch.setattr(storage, "UPLOAD_DIR", tmp_path)
+    monkeypatch.setattr(storage, "RECORDINGS_DIR", None)
     monkeypatch.setattr(storage, "_sql_ok", lambda: False)
     storage.save("recordings", "abc.webm", b"v")
     storage.save("verifications", "abc_id.jpg", b"i")
@@ -46,6 +78,38 @@ def test_storage_is_flat_with_descriptive_names(tmp_path, monkeypatch):
     assert [row["bucket"] for row in storage.usage_summary()] == ["recordings", "employee_test_recordings", "verifications"] or len(storage.usage_summary()) == 3
     assert storage.names("recordings") == ["abc.webm"]
     assert storage.names("resumes") == []
+
+
+def test_recording_buckets_use_separate_root(tmp_path, monkeypatch):
+    from services import storage
+
+    uploads = tmp_path / "uploads"
+    recordings = tmp_path / "recordings"
+    monkeypatch.setattr(storage, "UPLOAD_DIR", uploads)
+    monkeypatch.setattr(storage, "RECORDINGS_DIR", recordings)
+    monkeypatch.setattr(storage, "_sql_ok", lambda: False)
+
+    storage.save("employee_test_recordings", "test.webm", b"video")
+    storage.save("resumes", "candidate.pdf", b"resume")
+
+    assert [path.name for path in recordings.iterdir()] == ["test-recording-test.webm"]
+    assert [path.name for path in uploads.iterdir()] == ["resume-candidate.pdf"]
+
+
+def test_recording_sql_names_do_not_create_zero_byte_placeholders(tmp_path, monkeypatch):
+    from services import storage
+
+    class Store:
+        def query(self, *_args):
+            return [{"path": "test-id.webm"}]
+
+    monkeypatch.setattr(storage, "UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(storage, "RECORDINGS_DIR", tmp_path / "recordings")
+    monkeypatch.setattr(storage, "_sql_ok", lambda: True)
+    monkeypatch.setattr("core.db.get_store", lambda: Store())
+
+    assert storage.names("employee_test_recordings") == ["test-id.webm"]
+    assert not (tmp_path / "recordings").exists()
 
 
 def test_backup_keeps_only_latest_and_submit(tmp_path, monkeypatch, store):

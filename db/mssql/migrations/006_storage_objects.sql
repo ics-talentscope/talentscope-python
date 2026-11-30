@@ -1,5 +1,5 @@
 -- File storage (resumes, recordings, verifications, app-data, docs-ingest) for STORAGE_PROVIDER=mssql.
--- One row per object; (bucket, path) mirrors the object key used on the uploads volume.
+-- One row per object; (bucket, path) mirrors the Supabase Storage bucket/object key.
 IF OBJECT_ID(N'dbo.storage_objects', N'U') IS NULL
 BEGIN
   CREATE TABLE dbo.storage_objects (

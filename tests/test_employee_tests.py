@@ -17,7 +17,8 @@ def world(store):
                               "department": "eng", "is_first_login": False}])
     store.seed("tests", [{"id": TEST_ID, "employee_id": EMP_UUID, "employee_code": "EMP1", "topic_id": "t1", "subject_id": "s1",
                           "topic_title": "One NDS Basics", "subject_title": "Sub", "difficulty": "medium", "total_questions": 3,
-                          "time_limit_seconds": 1800, "status": "pending", "current_question_index": 0}])
+                          "time_limit_seconds": 1800, "status": "pending", "current_question_index": 0,
+                          "created_at": "2026-01-02T03:04:05+00:00"}])
     store.seed("test_questions", [{"id": Q[i], "test_id": TEST_ID, "question_index": i, "question_text": f"Q{i}",
                                    "options": ["a", "b", "c", "d"], "correct_option_index": 1, "topic_id": "t1"} for i in range(3)])
     return {"Authorization": "Bearer " + sign_token("EMP1")}
@@ -36,6 +37,13 @@ def test_list_and_get(client, world):
     assert all("correct_option_index" not in question and "explanation" not in question for question in got["questions"])
     started = client.post(f"/api/employee/tests/{TEST_ID}/start", headers=world).json()
     assert all("correct_option_index" not in question for question in started["questions"])
+
+
+def test_employee_test_video_uses_employee_and_started_timestamp(world, store):
+    from services import test_video
+
+    store.update("tests", {"started_at": "2026-11-26T13:52:39.123456+00:00"}, {"id": TEST_ID})
+    assert test_video._recording_name(TEST_ID) == "EMP1-20261126T135239123456Z.webm"
 
 
 def test_question_attempt_details_can_include_unanswered_assigned_questions(world, store):
@@ -221,12 +229,14 @@ def test_reset_keeps_flag_and_answer_history_but_drops_video(client, world, stor
 
     monkeypatch.setattr(storage, "_sql_ok", lambda: False)
     store.update("tests", {
-        "status": "in_progress", "session_recording_url": "x",
+        "status": "in_progress", "started_at": "2026-11-26T13:52:39.123456+00:00",
+        "session_recording_url": "x",
         "proctoring": {"warningCount": 2, "violations": [{"type": "Tab Switch"}], "videoUploaded": True},
     }, {"id": TEST_ID})
     store.seed("test_attempts", [{"id": "a1", "test_id": TEST_ID, "employee_id": EMP_UUID, "question_id": Q[0], "selected_option_index": 1, "is_correct": True}])
     webm = bytes([0x1A, 0x45, 0xDF, 0xA3]) + b"\x00" * 600 + bytes([0x1F, 0x43, 0xB6, 0x75]) + b"\x00" * 4096
     assert test_video.save(TEST_ID, webm) and test_video.exists(TEST_ID)
+    assert storage.disk_names(test_video.BUCKET) == ["EMP1-20261126T135239123456Z.webm"]
 
     et.reset_test(TEST_ID)
 

@@ -199,13 +199,13 @@ def reset_metadata_cache() -> None:
     _metadata.update(url="", at=0.0, certs=[], error="")
 
 
-def get_config() -> dict:
+def get_config(load_metadata: bool = True) -> dict:
     app = app_url()
     tenant = env("MICROSOFT_TENANT_ID")
     issuer = env("SAML_ISSUER")
     idp_certs = split_certs(env("SAML_IDP_CERT"))
     metadata_url = env("SAML_IDP_METADATA_URL")
-    fetched, metadata_error = metadata_certs(metadata_url)
+    fetched, metadata_error = metadata_certs(metadata_url) if load_metadata else ([], "")
     idp_certs = idp_certs + [c for c in fetched if c not in idp_certs]
     entry_point = env("SAML_ENTRY_POINT") or (
         f"https://login.microsoftonline.com/{tenant}/saml2" if GUID_RE.match(tenant) else ""
@@ -213,7 +213,7 @@ def get_config() -> dict:
     missing = []
     if not issuer:
         missing.append("SAML_ISSUER")
-    if not idp_certs:
+    if not idp_certs and not metadata_url:
         missing.append("SAML_IDP_CERT (or a reachable SAML_IDP_METADATA_URL)")
     if not entry_point:
         missing.append("SAML_ENTRY_POINT (or a GUID MICROSOFT_TENANT_ID)")
