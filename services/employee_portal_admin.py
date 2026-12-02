@@ -41,11 +41,30 @@ def product_configs() -> list[dict]:
     return out
 
 
+def delete_question_bank(product: str) -> dict:
+    """Delete one tenant-scoped product question bank and its settings entry."""
+    key = product_key(product)
+    if not key:
+        raise ValueError("Question bank name is required.")
+    configs = _products()
+    if key not in configs:
+        raise LookupError(f"No question bank is configured for {product!r}.")
+    config = configs[key]
+    store = get_store()
+    deleted = store.delete("employee_portal_question_bank", {"product_key": key})
+    remaining = {bank_key: value for bank_key, value in configs.items() if bank_key != key}
+    settings.set_setting(PRODUCTS_KEY, remaining)
+    return {
+        "product": config.get("product") or product,
+        "deletedQuestionCount": deleted,
+    }
+
+
 def _bank_questions(key: str, version: str) -> list[dict]:
     questions = get_store().select(
         "employee_portal_question_bank",
         {"product_key": key, "bank_version": version},
-        ["question_text", "options", "correct_option_index", "explanation", "difficulty", "topic"],
+        ["question_text", "options", "correct_option_index", "correct_answers", "explanation", "difficulty", "topic"],
     )
     if not questions:
         raise ValueError("The configured question bank is empty or unavailable.")
@@ -66,35 +85,50 @@ def _parse_wide_rows(rows: list[tuple], header: list[str]) -> list[dict]:
     def find(*names):
         return next((i for i, value in enumerate(header) if any(name in value for name in names)), None)
 
-    q_idx = find("question")
-    option_indices = [find(f"option {letter}", f"option{letter}") for letter in "abcd"]
+    q_idx = next((i for i, value in enumerate(header) if value == "question"), None)
+    if q_idx is None:
+        q_idx = find("question")
+    option_indices = [
+        next((i for i, value in enumerate(header)
+              if value in (f"option {letter}", f"option{letter}", letter)), None)
+        for letter in "abcdef"
+    ]
+    option_indices = [index for index in option_indices if index is not None]
     answer_idx = find("correct answer", "answer", "correct option", "correct")
-    if q_idx is None or any(index is None for index in option_indices) or answer_idx is None:
+    if q_idx is None or len(option_indices) < 2 or answer_idx is None:
         # Sample TPM books place the question in column B and options in C:F.
         q_idx, option_indices, answer_idx = 1, [2, 3, 4, 5], 6
     explanation_idx = find("explanation")
     topic_idx = find("topic", "category", "subject")
     difficulty_idx = find("difficulty", "level")
-    letter_index = {letter.upper(): index for index, letter in enumerate("abcd")}
+    letter_index = {letter.upper(): index for index, letter in enumerate("abcdef")}
     output = []
     for row in rows:
         question = _cell(row[q_idx]) if q_idx < len(row) else ""
-        options = [_cell(row[i]) if i < len(row) else "" for i in option_indices]
+        raw_options = [_cell(row[i]) if i < len(row) else "" for i in option_indices]
+        option_entries = [(old_index, option) for old_index, option in enumerate(raw_options) if option]
+        options = [option for _, option in option_entries]
         answer = _cell(row[answer_idx]).casefold() if answer_idx < len(row) else ""
         if not question:
             continue
-        answer_letter = answer[:1].upper()
-        if answer_letter in letter_index:
-            correct = letter_index[answer_letter]
-        else:
-            correct = next((i for i, option in enumerate(options) if option and option.casefold() == answer), None)
-        if correct is None or any(not option for option in options):
+        answer_letters = [part.strip().upper() for part in re.split(r"[,;/&]+|\band\b", answer) if part.strip()]
+        raw_correct_answers = [letter_index[letter] for letter in answer_letters if letter in letter_index]
+        if not raw_correct_answers:
+            raw_correct_answers = [
+                i for i, option in enumerate(raw_options)
+                if option and any(option.casefold() == part.strip().casefold() for part in re.split(r"[,;/&]+|\band\b", answer))
+            ]
+        remapped_indices = {old_index: new_index for new_index, (old_index, _) in enumerate(option_entries)}
+        correct_answers = [remapped_indices[index] for index in raw_correct_answers if index in remapped_indices]
+        if not correct_answers or any(not option for option in options if option):
             continue
+        correct = correct_answers[0]
         explanation = _cell(row[explanation_idx]) if explanation_idx is not None and explanation_idx < len(row) else ""
         topic = _cell(row[topic_idx]) if topic_idx is not None and topic_idx < len(row) else ""
         difficulty = _cell(row[difficulty_idx]) if difficulty_idx is not None and difficulty_idx < len(row) else ""
         output.append({
             "question_text": question, "options": options, "correct_option_index": correct,
+            "correct_answers": correct_answers,
             "explanation": explanation, "difficulty": difficulty or "medium", "topic": topic,
         })
     return output
@@ -217,6 +251,7 @@ def save_question_bank(product: str, question_count: int, questions: list[dict])
             "id": str(uuid.uuid4()), "bank_version": version, "product_key": key,
             "question_text": question["question_text"], "options": question["options"],
             "correct_option_index": question["correct_option_index"],
+            "correct_answers": question.get("correct_answers") or [question["correct_option_index"]],
             "explanation": question.get("explanation") or "", "difficulty": question.get("difficulty") or "medium",
             "topic": question.get("topic") or "", "created_at": now,
         }
@@ -384,6 +419,7 @@ def assign_product_test(employee: dict, config: dict, rng=None, assessment: Opti
             "id": str(uuid.uuid4()), "test_id": test_id, "question_index": index,
             "question_text": question["question_text"], "options": question["options"],
             "correct_option_index": question["correct_option_index"], "explanation": question.get("explanation") or "",
+            "correct_answers": question.get("correct_answers") or [question["correct_option_index"]],
             "difficulty": question.get("difficulty") or difficulty,
             "topic_id": topic_id, "topic_title": topic_title, "created_at": now,
         }
@@ -440,13 +476,14 @@ def _assignment_uses_bank(test_id: str, bank_questions: list[dict]) -> bool:
     assigned = get_store().select(
         "test_questions",
         {"test_id": test_id},
-        ["question_text", "options", "correct_option_index"],
+        ["question_text", "options", "correct_option_index", "correct_answers"],
     )
     bank_items = {
         (
             question["question_text"],
             tuple(question["options"]),
             int(question["correct_option_index"]),
+            tuple(question.get("correct_answers") or [question["correct_option_index"]]),
         )
         for question in bank_questions
     }
@@ -455,6 +492,7 @@ def _assignment_uses_bank(test_id: str, bank_questions: list[dict]) -> bool:
             question["question_text"],
             tuple(question["options"]),
             int(question["correct_option_index"]),
+            tuple(question.get("correct_answers") or [question["correct_option_index"]]),
         ) in bank_items
         for question in assigned
     )

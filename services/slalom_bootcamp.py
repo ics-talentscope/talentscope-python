@@ -286,6 +286,25 @@ def save_assessment(body: dict, actor: str = "") -> dict:
     bank_key = str(_first(body, "questionBankProduct", "question_bank_product", "bankKey", "bank_key",
                           "questionBank", "bank", "product",
                           default=(existing or {}).get("question_bank_product") or "") or "")
+    if question_source == "bank":
+        if not bank_key.strip():
+            raise ValueError("Select a configured question bank for this assessment.")
+        from services import employee_portal_admin
+        bank_config = employee_portal_admin._products().get(employee_portal_admin.product_key(bank_key))
+        if not bank_config:
+            raise ValueError(f"No question bank is configured for {bank_key!r}. Upload or select a valid question bank.")
+        bank_count = get_store().count(
+            "employee_portal_question_bank",
+            {
+                "product_key": employee_portal_admin.product_key(bank_key),
+                "bank_version": bank_config.get("bankVersion"),
+            },
+        )
+        if bank_count < question_count:
+            raise ValueError(
+                f"The selected question bank has {bank_count} questions, but this assessment requests {question_count}. "
+                "Upload a larger bank or reduce the question count."
+            )
     topic_id = str(_first(body, "topicId", "topic_id",
                           default=(existing or {}).get("topic_id") or accounts.PRODUCT_ASSESSMENT_TOPIC_ID))
     description = str(_first(body, "description", "desc",

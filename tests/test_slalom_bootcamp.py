@@ -246,6 +246,7 @@ def test_slalom_bootcamp_config_is_tenant_scoped(client, store, monkeypatch):
     monkeypatch.setenv("SLALOM_ADMIN_PASSWORD", "SlalomBoot123!")
     admin_accounts.invalidate_cache()
     slalom_admin = _headers(client, "admin@slalom.com", "SlalomBoot123!")
+    _seed_employee_and_bank(store)
 
     assessment = _create_assessment(client, slalom_admin)
     with tenancy.client_context("slalom"):

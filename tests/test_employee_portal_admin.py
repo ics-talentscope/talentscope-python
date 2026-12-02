@@ -81,6 +81,31 @@ def test_parse_marked_product_bank_sheets():
     assert parsed_nrd[0]["correct_option_index"] == 0
 
 
+def test_wide_question_bank_supports_six_options_and_multiple_correct_answers():
+    rows = [
+        ["index", "Question No", "Topic", "Question Type", "Difficulty", "Question",
+         "Option A", "Option B", "Option C", "Option D", "Option E", "Option F",
+         "Correct Answer", "Explanation"],
+        [0, 1, "Python", "Multiple choice", "medium", "Select two",
+         "first", "second", "third", "fourth", "fifth", "", "A, B, E", "Both answers apply"],
+    ]
+    content = io.BytesIO()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Question Bank"
+    for row in rows:
+        sheet.append(row)
+    workbook.save(content)
+
+    parsed = employee_portal_admin.parse_question_bank(content.getvalue(), "bank.xlsx")
+
+    assert len(parsed) == 1
+    assert parsed[0]["question_text"] == "Select two"
+    assert parsed[0]["options"] == ["first", "second", "third", "fourth", "fifth"]
+    assert parsed[0]["correct_answers"] == [0, 1, 4]
+    assert parsed[0]["correct_option_index"] == 0
+
+
 def test_product_assignments_sample_independently_and_keep_correct_options(store, monkeypatch):
     questions = [
         {

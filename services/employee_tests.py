@@ -360,13 +360,35 @@ def finalize(test: dict, emp_uuid: Optional[str], answers: list[dict], auto: boo
         )
         for q in questions
     }
-    attempts = [
-        {"test_id": test["id"], "employee_id": emp_uuid, "question_id": a["question_id"],
-         "selected_option_index": a.get("selected_index"),
-         "is_correct": a.get("selected_index") in correct_answers_map.get(str(a["question_id"]), []),
-         "time_taken_seconds": int(a.get("time_seconds") or 0), "session_key": test["id"][:8]}
-        for a in answers if isinstance(a, dict) and str(a.get("question_id")) in correct_answers_map and isinstance(a.get("selected_index"), int)
-    ]
+    attempts = []
+    for answer in answers:
+        if not isinstance(answer, dict):
+            continue
+        question_id = str(answer.get("question_id") or "")
+        if question_id not in correct_answers_map:
+            continue
+        selected_indices = answer.get("selected_indices")
+        if not isinstance(selected_indices, list):
+            selected_index = answer.get("selected_index")
+            selected_indices = [selected_index] if isinstance(selected_index, int) else []
+        selected_indices = list(dict.fromkeys(
+            index for index in selected_indices if isinstance(index, int)
+        ))
+        selected_index = selected_indices[0] if selected_indices else None
+        if selected_index is None:
+            continue
+        correct_indices = correct_answers_map[question_id]
+        is_correct = (
+            len(correct_indices) > 1
+            and sorted(selected_indices) == sorted(correct_indices)
+        ) if len(correct_indices) > 1 else (
+            selected_index in correct_indices
+        )
+        attempts.append({
+            "test_id": test["id"], "employee_id": emp_uuid, "question_id": answer["question_id"],
+            "selected_option_index": selected_index, "is_correct": is_correct,
+            "time_taken_seconds": int(answer.get("time_seconds") or 0), "session_key": test["id"][:8],
+        })
     if attempts:
         store.delete("test_attempts", {"test_id": test["id"]})
         store.insert("test_attempts", attempts)

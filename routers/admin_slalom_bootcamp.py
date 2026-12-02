@@ -406,6 +406,29 @@ def build_router(prefix: str = BASE, tag: str = "slalom-bootcamp") -> APIRouter:
     def question_banks(request: Request, admin: str = Depends(require_slalom_bootcamp_admin)):
         return {"products": employee_portal_admin.product_configs()}
 
+    @router.delete("/question-banks/{product}")
+    @_guard("Failed to delete question bank")
+    def delete_question_bank(product: str, request: Request,
+                             admin: str = Depends(require_slalom_bootcamp_admin)):
+        name = str(product).strip()
+        key = employee_portal_admin.product_key(name)
+        referenced = [
+            row for row in bootcamp.list_assessments()
+            if employee_portal_admin.product_key(
+                row.get("questionBankProduct") or row.get("bankKey") or row.get("product") or ""
+            ) == key
+        ]
+        if referenced:
+            titles = ", ".join(str(row.get("title") or row.get("name") or "Untitled") for row in referenced[:5])
+            raise ValueError(
+                f"Cannot delete this question bank because it is used by assessment(s): {titles}. "
+                "Change or remove those assessments first."
+            )
+        result = employee_portal_admin.delete_question_bank(name)
+        _audit(request, admin, "SLALOM_BOOTCAMP_QUESTION_BANK_DELETED",
+               f"Deleted question bank {result['product']} ({result['deletedQuestionCount']} questions)")
+        return {"success": True, **result}
+
     return router
 
 
