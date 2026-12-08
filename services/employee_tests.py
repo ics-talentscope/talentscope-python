@@ -20,7 +20,7 @@ VIOLATION_COOLDOWN_MS = 2500
 # Keep the server cooldowns in step with the browser proctor hook: a global
 # cooldown silently dropped different violation types fired within 2.5s.
 FACE_GESTURE_COOLDOWN_MS = 8000
-# Face Missing flicker was burning 3 strikes in ~15s and auto-submitting fair attempts.
+# Face Missing detector flicker should not produce repeated strikes within this window.
 FACE_MISSING_COOLDOWN_MS = 45_000
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 
@@ -128,17 +128,11 @@ def record_violation(existing: dict, violation_type: str, detail=None, category=
     now_ms = datetime.now(timezone.utc).timestamp() * 1000
     now = _now()
     by_type = _last_by_type(existing)
-    # Keep Face Missing cooldown separate so it cannot suppress hard strikes.
-    if is_face_missing:
-        last_face = _ms(existing.get("lastFaceMissingAt")) if existing.get("lastFaceMissingAt") else 0
-        if last_face and now_ms - last_face < FACE_MISSING_COOLDOWN_MS:
-            return existing
-    else:
-        # Cooldown is per violation type, matching the browser proctor hook.
-        # A global cooldown silently dropped distinct violations fired in a burst.
-        last_for_type = _ms(by_type[type_key]) if by_type.get(type_key) else 0
-        if last_for_type and now_ms - last_for_type < _cooldown_ms(type_key):
-            return existing
+    # Cooldown is per violation type, matching the browser proctor hook.
+    # A global cooldown silently dropped distinct violations fired in a burst.
+    last_for_type = _ms(by_type[type_key]) if by_type.get(type_key) else 0
+    if last_for_type and now_ms - last_for_type < _cooldown_ms(type_key):
+        return existing
     cls = classify(type_key)
     entry = {
         "type": type_key,
@@ -147,23 +141,15 @@ def record_violation(existing: dict, violation_type: str, detail=None, category=
         "severity": severity or cls["severity"],
         "detail": detail[:240] if detail else None,
     }
-    # Face Missing is log-only: browser face models often false-negative while the
-    # recorded video clearly shows the candidate. Do NOT burn strike / auto-submit.
-    if is_face_missing:
-        return {
-            **existing,
-            "lastFaceMissingAt": now,
-            "faceMissingEvents": int(existing.get("faceMissingEvents") or 0) + 1,
-            "lastViolationAtByType": by_type,
-            "violations": [*existing["violations"], entry],
-        }
-    count = min(MAX_VIOLATIONS, (existing.get("warningCount") or 0) + 1)
     by_type[type_key] = now
+    count = min(MAX_VIOLATIONS, (existing.get("warningCount") or 0) + 1)
     return {
         **existing, "warningCount": count,
         "autoSubmitted": bool(existing.get("autoSubmitted")) or count >= MAX_VIOLATIONS,
         "lastViolationAt": now,
         "lastViolationAtByType": by_type,
+        "lastFaceMissingAt": now if is_face_missing else existing.get("lastFaceMissingAt"),
+        "faceMissingEvents": int(existing.get("faceMissingEvents") or 0) + int(is_face_missing),
         "violations": [*existing["violations"], entry],
     }
 

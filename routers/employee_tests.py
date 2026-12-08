@@ -51,7 +51,12 @@ def _employee_questions(test: dict) -> tuple[list[dict], list[dict]]:
         ["id", "question_id", "selected_option_index", "is_correct", "time_taken_seconds", "created_at"],
     )
     attempted_ids = {str(attempt["question_id"]) for attempt in attempts}
-    return [question for question in questions if str(question["id"]) in attempted_ids], attempts
+    review_questions = [
+        {key: value for key, value in question.items() if key not in ("correct_option_index", "explanation")}
+        for question in questions
+        if str(question["id"]) in attempted_ids
+    ]
+    return review_questions, attempts
 
 
 @router.get("")

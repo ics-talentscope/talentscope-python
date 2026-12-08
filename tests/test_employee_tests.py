@@ -75,16 +75,27 @@ def test_patch_start_then_submit_scores(client, world, store):
     assert res["correct"] == 1 and res["total"] == 3 and res["accuracy"] == 33
     assert {question["id"] for question in res["questions"]} == {Q[0], Q[1]}
     assert Q[2] not in {question["id"] for question in res["questions"]}
-    assert all("correct_option_index" in question for question in res["questions"])
+    assert all(
+        "correct_option_index" not in question and "explanation" not in question
+        for question in res["questions"]
+    )
     row = store.first("tests", {"id": TEST_ID})
     assert row["status"] == "completed" and row["score_percent"] == 33
     assert store.count("test_attempts", {"test_id": TEST_ID}) == 2
     review = client.get(f"/api/employee/tests/{TEST_ID}", headers=world).json()
     assert {question["id"] for question in review["questions"]} == {Q[0], Q[1]}
     assert Q[2] not in {question["id"] for question in review["questions"]}
+    assert all(
+        "correct_option_index" not in question and "explanation" not in question
+        for question in review["questions"]
+    )
     again = client.post(f"/api/employee/tests/{TEST_ID}/submit", headers=world, json={"answers": answers}).json()
     assert again["alreadyCompleted"] is True
     assert {question["id"] for question in again["questions"]} == {Q[0], Q[1]}
+    assert all(
+        "correct_option_index" not in question and "explanation" not in question
+        for question in again["questions"]
+    )
     assert client.patch(f"/api/employee/tests/{TEST_ID}", headers=world, json={"current_question_index": 1}).status_code == 409
 
 
@@ -124,7 +135,7 @@ def test_proctoring_distinct_types_count_without_global_cooldown(client, world, 
     assert third["proctoring"]["warningCount"] == 3
 
 
-def test_proctoring_face_missing_cooldown_persists_without_blocking_strikes(client, world, store):
+def test_face_missing_counts_toward_three_strikes_and_auto_submits(client, world, store):
     started_at = datetime.now(timezone.utc).isoformat()
     store.update("tests", {"status": "in_progress", "started_at": started_at}, {"id": TEST_ID})
 
@@ -132,14 +143,19 @@ def test_proctoring_face_missing_cooldown_persists_without_blocking_strikes(clie
                         json={"violationType": "Face Missing"}).json()
     duplicate = client.post(f"/api/employee/tests/{TEST_ID}/proctor_violation", headers=world,
                             json={"violationType": "Face Missing"}).json()
-    strike = client.post(f"/api/employee/tests/{TEST_ID}/proctor_violation", headers=world,
+    second = client.post(f"/api/employee/tests/{TEST_ID}/proctor_violation", headers=world,
                          json={"violationType": "Tab Switch Detected"}).json()
+    third = client.post(f"/api/employee/tests/{TEST_ID}/proctor_violation", headers=world,
+                        json={"violationType": "Multiple Faces Detected"}).json()
 
     assert first["proctoring"]["faceMissingEvents"] == 1
+    assert first["proctoring"]["violations"][0]["timestamp"]
     assert duplicate["proctoring"]["faceMissingEvents"] == 1
-    assert duplicate["proctoring"]["warningCount"] == 0
-    assert strike["proctoring"]["warningCount"] == 1
-    assert "Tab Switch Detected" in strike["proctoring"]["lastViolationAtByType"]
+    assert first["proctoring"]["warningCount"] == 1
+    assert duplicate["proctoring"]["warningCount"] == 1
+    assert second["proctoring"]["warningCount"] == 2
+    assert third["autoSubmit"] is True
+    assert third["proctoring"]["warningCount"] == 3
 
 
 def test_employee_cannot_reset_own_test(client, world, store):
