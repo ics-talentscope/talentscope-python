@@ -63,7 +63,8 @@ def assigned_test(employee: dict = Depends(require_employee)):
         store = get_store()
         completed_rows = store.select(
             "tests", {"employee_id": emp_uuid, "status": "completed"},
-            ["id", "topic_id", "topic_title", "total_questions", "score_correct", "score_percent", "completed_at", "status"],
+            ["id", "topic_id", "topic_title", "total_questions", "score_correct", "score_percent",
+             "correct_marks", "total_marks", "completed_at", "status"],
             "completed_at desc", limit=20)
         done = next((r for r in completed_rows if accounts.is_product_assessment_topic(r["topic_id"])
                      or accounts.is_product_assessment_history_topic(r["topic_id"])), None)
@@ -77,12 +78,14 @@ def assigned_test(employee: dict = Depends(require_employee)):
                        and row.get("status") in ("pending", "in_progress")), None)
         completed_test = None
         if done:
-            total = done.get("total_questions") or 25
+            total = done.get("total_questions") or len(et.questions_for(done["id"])) or 25
             correct = done.get("score_correct") or 0
             percent = done.get("score_percent")
+            correct_marks, total_marks = et.one_point_marks(done, total)
             completed_test = {
                 "test_id": done["id"], "topic_title": format_topic_title_for_display(done.get("topic_title") or "Product Assessment"),
                 "total_questions": total, "score_correct": correct,
+                "correct_marks": correct_marks, "total_marks": total_marks,
                 "score_percent": percent if percent is not None else (js_round(correct / total * 100) if total > 0 else 0),
                 "completed_at": done.get("completed_at"), "can_retake": False,
                 "recording_missing": not test_video.exists(done["id"]),

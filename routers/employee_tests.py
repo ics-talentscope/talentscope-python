@@ -28,6 +28,10 @@ def _title(row: dict) -> dict:
     return {**row, "topic_title": format_topic_title_for_display(row.get("topic_title"))}
 
 
+def _one_point_marks(test: dict, question_count: int) -> tuple[float, int]:
+    return et.one_point_marks(test, question_count)
+
+
 def _owned(test_id: str, employee: dict):
     return et.get_owned_test(test_id, employee)
 
@@ -37,22 +41,31 @@ def _mark_video_ready(test: dict, url: str) -> None:
     get_store().update("tests", {"session_recording_url": url, "proctoring": proctoring}, {"id": test["id"]})
 
 
+def _public_question(question: dict) -> dict:
+    correct_answers = question.get("correct_answers")
+    correct_count = len(correct_answers) if isinstance(correct_answers, list) else 1
+    selection_type = "multiple" if correct_count > 1 else "single"
+    return {
+        key: value
+        for key, value in question.items()
+        if key not in ("correct_option_index", "correct_answers", "explanation")
+    } | {"selection_type": selection_type, "max_selections": correct_count}
+
+
 def _employee_questions(test: dict) -> tuple[list[dict], list[dict]]:
     questions = et.questions_for(test["id"])
     if test.get("status") != "completed":
-        return [
-            {key: value for key, value in question.items() if key not in ("correct_option_index", "explanation")}
-            for question in questions
-        ], []
+        return [_public_question(question) for question in questions], []
 
     attempts = get_store().select(
         "test_attempts",
         {"test_id": test["id"]},
-        ["id", "question_id", "selected_option_index", "is_correct", "time_taken_seconds", "created_at"],
+        ["id", "question_id", "selected_option_index", "selected_option_indices",
+         "is_correct", "time_taken_seconds", "created_at"],
     )
     attempted_ids = {str(attempt["question_id"]) for attempt in attempts}
     review_questions = [
-        {key: value for key, value in question.items() if key not in ("correct_option_index", "explanation")}
+        _public_question(question)
         for question in questions
         if str(question["id"]) in attempted_ids
     ]
@@ -95,7 +108,13 @@ def get_test(test_id: str, employee: dict = Depends(require_employee)):
         if not questions and test.get("status") != "completed":
             return json_error(400, "This assessment has no questions assigned yet. Please contact your administrator.")
         write_log("employee", "EMPLOYEE_TEST_OPENED", "success", f"{employee['employee_id']} opened test {test['id']} ({test.get('topic_title') or topic})")
-        return {"test": _title(test), "questions": questions, "attempts": attempts, "has_recording": test_video.exists(test["id"])}
+        test_data = _title(test)
+        if test.get("status") == "completed":
+            question_count = test.get("total_questions") or len(et.questions_for(test["id"]))
+            correct_marks, total_marks = _one_point_marks(test, question_count)
+            test_data["correct_marks"] = correct_marks
+            test_data["total_marks"] = total_marks
+        return {"test": test_data, "questions": questions, "attempts": attempts, "has_recording": test_video.exists(test["id"])}
     except Exception as err:
         return public_error(err, "Internal error")
 
@@ -174,8 +193,10 @@ def submit_test(test_id: str, body: dict = Body(default_factory=dict), employee:
             if accuracy is None:
                 accuracy = round(correct / total * 100) if total else 0
             review_questions, review_attempts = _employee_questions(test)
+            correct_marks, total_marks = _one_point_marks(test, total)
             return {"success": True, "alreadyCompleted": True, "testId": test["id"], "total": total, "correct": correct,
-                    "accuracy": accuracy, "ai_analysis": test.get("ai_analysis"),
+                    "accuracy": accuracy, "correct_marks": correct_marks, "total_marks": total_marks,
+                    "ai_analysis": test.get("ai_analysis"),
                     "questions": review_questions, "attempts": review_attempts}
         ok, error, code = et.can_submit(test)
         if not auto and not ok and code == "NOT_STARTED":
@@ -188,6 +209,7 @@ def submit_test(test_id: str, body: dict = Body(default_factory=dict), employee:
         write_log("employee", "EMPLOYEE_TEST_SUBMITTED", "success",
                   f"{employee['employee_id']} submitted test {test['id']}: {correct}/{total} ({accuracy}%){' [auto-submitted]' if auto else ''}")
         return {"success": True, "testId": test["id"], "total": total, "correct": correct, "accuracy": accuracy,
+                "correct_marks": result["correct_marks"], "total_marks": result["total_marks"],
                 "ai_analysis": None, "questions": review_questions, "attempts": review_attempts}
     except Exception as err:
         return public_error(err, "Internal error")

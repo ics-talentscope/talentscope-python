@@ -26,11 +26,6 @@ UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 
 STATUS_COMPLETED = "completed"
 
-# Every question is worth at least one mark so assessments that have not been
-# given explicit per-question marks still score as "share of questions correct".
-MIN_QUESTION_MARKS = 1
-
-
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -208,6 +203,14 @@ def questions_for(test_id: str) -> list[dict]:
     return get_store().select("test_questions", {"test_id": test_id}, order="question_index asc")
 
 
+def one_point_marks(test: dict, question_count: int) -> tuple[float, int]:
+    stored_total = float(test.get("total_marks") or 0)
+    stored_correct = float(test.get("correct_marks") or 0)
+    if stored_total > 0 and question_count > 0:
+        stored_correct = stored_correct * question_count / stored_total
+    return round(stored_correct, 2), question_count
+
+
 def _has_flags(test: dict) -> bool:
     flags = test.get("proctoring")
     return isinstance(flags, dict) and bool(flags.get("violations") or flags.get("warningCount") or flags.get("autoSubmitted"))
@@ -325,19 +328,30 @@ def question_attempts_batch(test_ids: list[str], include_unanswered: bool = Fals
 
 
 def _question_marks(questions: list[dict]) -> dict[str, int]:
-    return {
-        str(q["id"]): max(MIN_QUESTION_MARKS, int(q.get("marks") or 0)) for q in questions
-    }
+    # A test question is always worth one point. Only multi-answer questions
+    # divide that point across their correct options.
+    return {str(q["id"]): 1 for q in questions}
+
+
+def _earned_marks(
+    question_marks: int,
+    selected_indices: list[int],
+    correct_indices: list[int],
+) -> float:
+    if not correct_indices:
+        return 0
+    if len(correct_indices) == 1:
+        return question_marks if selected_indices[0] in correct_indices else 0
+    correct_selected = len(set(selected_indices).intersection(correct_indices))
+    return round(question_marks * correct_selected / len(correct_indices), 2)
 
 
 def finalize(test: dict, emp_uuid: Optional[str], answers: list[dict], auto: bool) -> dict:
     store = get_store()
     questions = questions_for(test["id"])
     marks_map = _question_marks(questions)
-    # A question is answered correctly when the candidate's selected option is
-    # one of the question's correct answers. For single-choice questions there
-    # is exactly one correct answer; for multiple-choice questions there may be
-    # several, and selecting any one of them counts as a correct selection.
+    # Single-answer questions require the one correct option. Multi-answer
+    # questions earn a proportional share for each correct option selected.
     correct_answers_map = {
         str(q["id"]): (
             q.get("correct_answers")
@@ -347,6 +361,7 @@ def finalize(test: dict, emp_uuid: Optional[str], answers: list[dict], auto: boo
         for q in questions
     }
     attempts = []
+    earned_marks_by_question = {}
     for answer in answers:
         if not isinstance(answer, dict):
             continue
@@ -364,6 +379,11 @@ def finalize(test: dict, emp_uuid: Optional[str], answers: list[dict], auto: boo
         if selected_index is None:
             continue
         correct_indices = correct_answers_map[question_id]
+        earned_marks_by_question[question_id] = _earned_marks(
+            marks_map.get(question_id, 0),
+            selected_indices,
+            correct_indices,
+        )
         is_correct = (
             len(correct_indices) > 1
             and sorted(selected_indices) == sorted(correct_indices)
@@ -372,7 +392,9 @@ def finalize(test: dict, emp_uuid: Optional[str], answers: list[dict], auto: boo
         )
         attempts.append({
             "test_id": test["id"], "employee_id": emp_uuid, "question_id": answer["question_id"],
-            "selected_option_index": selected_index, "is_correct": is_correct,
+            "selected_option_index": selected_index,
+            "selected_option_indices": selected_indices,
+            "is_correct": is_correct,
             "time_taken_seconds": int(answer.get("time_seconds") or 0), "session_key": test["id"][:8],
         })
     if attempts:
@@ -381,14 +403,10 @@ def finalize(test: dict, emp_uuid: Optional[str], answers: list[dict], auto: boo
     correct = sum(1 for a in attempts if a["is_correct"])
     total = test.get("total_questions") or len(questions) or len(attempts)
 
-    # Weighted scoring: each question carries configurable marks. The final
-    # percentage is the share of obtainable marks earned, not the share of
-    # questions answered correctly. Questions the candidate did not attempt
-    # still count toward the available marks.
+    # Every question is worth one point. Questions the candidate did not
+    # attempt still count toward the available points.
     total_marks = sum(marks_map.values()) or total
-    correct_marks = sum(
-        marks_map.get(str(a["question_id"]), 0) for a in attempts if a["is_correct"]
-    )
+    correct_marks = round(sum(earned_marks_by_question.values()), 2)
     accuracy = round(correct_marks / max(1, total_marks) * 100)
 
     pass_threshold = int(test.get("pass_threshold") or 80)

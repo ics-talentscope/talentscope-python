@@ -29,14 +29,58 @@ def test_requires_auth(client, store):
     assert client.get(f"/api/employee/tests/{TEST_ID}").status_code == 401
 
 
+def test_legacy_two_point_marks_are_normalized_to_one_point():
+    from routers.employee_tests import _one_point_marks
+
+    correct_marks, total_marks = _one_point_marks(
+        {"correct_marks": 17.66, "total_marks": 50},
+        25,
+    )
+
+    assert correct_marks == 8.83
+    assert total_marks == 25
+
+
 def test_list_and_get(client, world):
     listed = client.get("/api/employee/tests", headers=world).json()
     assert len(listed) == 1 and listed[0]["topic_title"] == "ONE SDL Basics"
     got = client.get(f"/api/employee/tests/{TEST_ID}", headers=world).json()
     assert len(got["questions"]) == 3 and got["has_recording"] is False and got["attempts"] == []
-    assert all("correct_option_index" not in question and "explanation" not in question for question in got["questions"])
+    assert all(
+        "correct_option_index" not in question
+        and "correct_answers" not in question
+        and "explanation" not in question
+        and question["selection_type"] == "single"
+        for question in got["questions"]
+    )
     started = client.post(f"/api/employee/tests/{TEST_ID}/start", headers=world).json()
     assert all("correct_option_index" not in question for question in started["questions"])
+
+
+def test_multiple_answer_question_returns_checkbox_selection_type(client, world, store):
+    store.update("test_questions", {"correct_answers": [1, 2]}, {"id": Q[0]})
+
+    got = client.get(f"/api/employee/tests/{TEST_ID}", headers=world).json()
+    question = next(item for item in got["questions"] if item["id"] == Q[0])
+
+    assert question["selection_type"] == "multiple"
+    assert question["max_selections"] == 2
+    assert "correct_answers" not in question
+
+
+def test_multiple_answer_submission_persists_all_selected_indices(client, world, store):
+    store.update("test_questions", {"correct_answers": [1, 2]}, {"id": Q[0]})
+    store.update("tests", {"status": "in_progress"}, {"id": TEST_ID})
+
+    res = client.post(
+        f"/api/employee/tests/{TEST_ID}/submit",
+        headers=world,
+        json={"answers": [{"question_id": Q[0], "selected_indices": [1, 2]}]},
+    ).json()
+
+    attempt = store.first("test_attempts", {"test_id": TEST_ID})
+    assert attempt["selected_option_indices"] == [1, 2]
+    assert res["attempts"][0]["selected_option_indices"] == [1, 2]
 
 
 def test_employee_test_video_uses_employee_and_started_timestamp(world, store):

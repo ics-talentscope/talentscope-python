@@ -96,13 +96,13 @@ def test_document_extraction_invalid_without_answer(store):
 # Weighted scoring + pass/fail
 # ---------------------------------------------------------------------------
 
-def test_weighted_scoring_pass_and_fail(store, monkeypatch):
+def test_one_point_scoring_pass_and_fail(store, monkeypatch):
     monkeypatch.setenv("SAML_ENABLED", "0")
     seed_employee(store)
     seed_test(store, total_questions=2, pass_threshold=80)
     seed_questions(store)
 
-    # Q1 (1 mark) correct, Q2 (5 marks) wrong => 1/6 = 16% -> FAIL
+    # One correct question out of two earns 1/2 = 50% -> FAIL
     result = et.finalize(
         et.get_store().first("tests", {"id": "t1"}),
         "e1-uuid",
@@ -111,17 +111,17 @@ def test_weighted_scoring_pass_and_fail(store, monkeypatch):
         auto=False,
     )
     assert result["passed"] is False
-    assert result["accuracy"] == 17  # round(1/6*100)
+    assert result["accuracy"] == 50
     assert result["correct_marks"] == 1
-    assert result["total_marks"] == 6
+    assert result["total_marks"] == 2
 
     test = et.get_store().first("tests", {"id": "t1"})
     assert test["passed"] is False
     assert test["pass_threshold"] == 80
-    assert test["total_marks"] == 6
+    assert test["total_marks"] == 2
     assert test["correct_marks"] == 1
 
-    # Now both correct => 6/6 = 100% -> PASS
+    # Now both correct => 2/2 = 100% -> PASS
     result2 = et.finalize(
         et.get_store().first("tests", {"id": "t1"}),
         "e1-uuid",
@@ -131,7 +131,7 @@ def test_weighted_scoring_pass_and_fail(store, monkeypatch):
     )
     assert result2["passed"] is True
     assert result2["accuracy"] == 100
-    assert result2["correct_marks"] == 6
+    assert result2["correct_marks"] == 2
 
 
 def test_multiple_correct_mcqs(store, monkeypatch):
@@ -147,18 +147,18 @@ def test_multiple_correct_mcqs(store, monkeypatch):
          "topic_id": "topic-python", "topic_title": "Python Assessment", "created_at": now},
     ])
 
-    # Selecting one of the two correct answers counts as correct (2/2 = 100%).
+    # Selecting one of two correct answers earns half of the question marks.
     result = et.finalize(
         et.get_store().first("tests", {"id": "t1"}),
         "e1-uuid",
         [{"question_id": "qm", "selected_index": 2, "time_seconds": 5}],
         auto=False,
     )
-    assert result["passed"] is True
-    assert result["accuracy"] == 100
-    assert result["correct_marks"] == 2
+    assert result["passed"] is False
+    assert result["accuracy"] == 50
+    assert result["correct_marks"] == 0.5
 
-    # Selecting a wrong answer => 0/2 = 0% -> FAIL.
+    # Selecting a wrong answer earns no marks.
     result2 = et.finalize(
         et.get_store().first("tests", {"id": "t1"}),
         "e1-uuid",
@@ -167,6 +167,10 @@ def test_multiple_correct_mcqs(store, monkeypatch):
     )
     assert result2["passed"] is False
     assert result2["accuracy"] == 0
+
+    assert et._earned_marks(1, [0], [0, 1, 2]) == 0.33
+    assert et._earned_marks(1, [0], [0, 1, 2, 3]) == 0.25
+    assert et._earned_marks(1, [0], [0, 1, 2, 3, 4]) == 0.2
 
 
 # ---------------------------------------------------------------------------

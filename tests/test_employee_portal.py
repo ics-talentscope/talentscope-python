@@ -68,6 +68,32 @@ def test_assigned_test_states(client, auth, store):
     assert res["completed_test"]["topic_title"] == "Prod"
 
 
+def test_assigned_test_returns_marks_normalized_like_test_results(client, auth, store):
+    test_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2"
+    store.seed("tests", [{
+        "id": test_id, "employee_id": EMP, "employee_code": "EMP1",
+        "topic_id": "resource-product-assessment", "subject_id": "s",
+        "topic_title": "Prod", "total_questions": 25, "status": "completed",
+        "score_correct": 11, "score_percent": 49, "correct_marks": 24.5,
+        "total_marks": 50, "completed_at": "2026-12-16T10:00:00Z",
+    }])
+    store.seed("test_questions", [{
+        "id": f"cccccccc-cccc-4ccc-8ccc-cccccccccc{i:02d}",
+        "test_id": test_id, "question_index": i,
+    } for i in range(25)])
+    store.seed("test_attempts", [{
+        "id": "dddddddd-dddd-4ddd-8ddd-dddddddddd00",
+        "test_id": test_id, "question_id": "cccccccc-cccc-4ccc-8ccc-cccccccccc00",
+        "is_correct": False,
+    }])
+
+    assigned = client.get("/api/employee/assigned-test", headers=auth).json()["completed_test"]
+    result = client.get(f"/api/employee/tests/{test_id}", headers=auth).json()["test"]
+
+    assert assigned["correct_marks"] == result["correct_marks"] == 12.25
+    assert assigned["total_marks"] == result["total_marks"] == 25
+
+
 def test_results_and_analytics(client, auth, store):
     for i, (pct, when) in enumerate([(80, "2026-09-01T10:00:00Z"), (60, "2026-09-09T10:00:00Z")]):
         tid = f"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb0{i}"
